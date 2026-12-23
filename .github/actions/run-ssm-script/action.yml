@@ -1,0 +1,126 @@
+name: Run SSM Script
+description: Execute Bash scripts on an EC2 instance through AWS Systems Manager
+
+inputs:
+  script-path:
+    description: Path to the entrypoint Bash script
+    required: true
+
+  script-files-json:
+    description: JSON array of additional files to transfer with the entrypoint
+    required: false
+    default: '[]'
+
+  script-args-json:
+    description: JSON array containing Bash positional arguments
+    required: false
+    default: '[]'
+
+  instance-id:
+    description: Target EC2 instance ID
+    required: true
+
+  comment:
+    description: SSM command comment
+    required: true
+
+  timeout-seconds:
+    description: SSM command delivery timeout in seconds
+    required: true
+
+  poll-interval:
+    description: Interval between SSM status checks
+    required: true
+
+  max-attempts:
+    description: Maximum number of SSM status checks
+    required: true
+
+  display-name:
+    description: Name displayed in the GitHub Actions summary
+    required: true
+
+outputs:
+  command-id:
+    description: SSM command ID
+    value: ${{ steps.execute.outputs.command-id }}
+
+runs:
+  using: composite
+
+  steps:
+    # --------------------------------------
+    # Validate inputs
+    # --------------------------------------
+    - name: Validate inputs
+      id: validate
+      shell: bash
+      env:
+        INPUT_SCRIPT_PATH: ${{ inputs.script-path }}
+        INPUT_SCRIPT_FILES_JSON: ${{ inputs.script-files-json }}
+        INPUT_SCRIPT_ARGS_JSON: ${{ inputs.script-args-json }}
+        INPUT_INSTANCE_ID: ${{ inputs.instance-id }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        INPUT_POLL_INTERVAL: ${{ inputs.poll-interval }}
+        INPUT_MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        INPUT_DISPLAY_NAME: ${{ inputs.display-name }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/validate-inputs.sh"
+
+    # --------------------------------------
+    # Prepare remote command
+    # --------------------------------------
+    - name: Prepare SSM command
+      shell: bash
+      env:
+        SSM_WORK_DIR: ${{ steps.validate.outputs.work-dir }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/prepare-command.sh"
+
+    # --------------------------------------
+    # Execute SSM command
+    # --------------------------------------
+    - name: Execute SSM command
+      id: execute
+      shell: bash
+      env:
+        SSM_WORK_DIR: ${{ steps.validate.outputs.work-dir }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/execute-command.sh"
+
+    # --------------------------------------
+    # Wait for SSM completion
+    # --------------------------------------
+    - name: Wait for SSM command
+      shell: bash
+      env:
+        SSM_WORK_DIR: ${{ steps.validate.outputs.work-dir }}
+        SSM_COMMAND_ID: ${{ steps.execute.outputs.command-id }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/wait-command.sh"
+
+    # --------------------------------------
+    # Cleanup temporary files
+    # --------------------------------------
+    - name: Cleanup temporary files
+      if: always()
+      shell: bash
+      env:
+        SSM_WORK_DIR: ${{ steps.validate.outputs.work-dir }}
+      run: |
+        set -Eeuo pipefail
+
+        if [[ -z "${SSM_WORK_DIR:-}" ]]; then
+          echo "No temporary directory to clean up."
+          exit 0
+        fi
+
+        case "$SSM_WORK_DIR" in
+          "$RUNNER_TEMP"/run-ssm-script.*)
+            if [[ -d "$SSM_WORK_DIR" ]]; then
+              rm -rf -- "$SSM_WORK_DIR"
+              echo "Temporary directory cleaned up."
+            fi
+            ;;
+          *)
+            echo "::error::Unexpected temporary directory path."
+            exit 1
+            ;;
+        esac
