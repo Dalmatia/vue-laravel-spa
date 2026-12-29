@@ -48,7 +48,7 @@ jobs:
               --query 'Status' \
               --output text 2>/dev/null || true)
 
-            echo "SSM status: ${STATUS:-Waiting}"
+            echo "SSM status (attempt ${attempt}/30): ${STATUS:-Waiting}"
 
             case "$STATUS" in
               Success)

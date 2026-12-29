@@ -1,0 +1,74 @@
+name: Resolve Deployment Target
+
+on:
+  workflow_call:
+    inputs:
+      trigger_event:
+        required: true
+        type: string
+      caller_ref:
+        required: true
+        type: string
+      manual_target_sha:
+        required: false
+        type: string
+        default: ''
+      ci_run_json:
+        required: false
+        type: string
+        default: '{}'
+    outputs:
+      target_sha:
+        description: 'Validated deployment target SHA'
+        value: ${{ jobs.resolve.outputs.target_sha }}
+
+jobs:
+  resolve:
+    name: Resolve Deployment Target
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      target_sha: ${{ steps.resolve-auto.outputs.target_sha || steps.resolve-manual.outputs.target_sha }}
+    steps:
+      - name: Checkout trusted deployment scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      # ------------------------------------------
+      # CI成功後の自動実行
+      # ------------------------------------------
+      - name: Resolve automatic deployment target
+        id: resolve-auto
+        if: ${{ inputs.trigger_event == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_RUN_JSON: ${{ inputs.ci_run_json }}
+        run: bash scripts/deployment/resolve-automatic-target.sh
+
+      # ------------------------------------------
+      # 手動実行：最新CI成功確認
+      # ------------------------------------------
+      - name: Resolve manual deployment target
+        id: resolve-manual
+        if: ${{ inputs.trigger_event == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CALLER_REF: ${{ inputs.caller_ref }}
+          TARGET_SHA: ${{ inputs.manual_target_sha }}
+        run: bash scripts/deployment/resolve-manual-target.sh
+
+      - name: Reject unsupported trigger event
+        if: ${{ inputs.trigger_event != 'workflow_run' && inputs.trigger_event != 'workflow_dispatch' }}
+        env:
+          TRIGGER_EVENT: ${{ inputs.trigger_event }}
+        run: |
+          echo "::error::Unsupported trigger event: $TRIGGER_EVENT"
+          exit 1

@@ -1,0 +1,123 @@
+name: Production Preflight
+
+on:
+  workflow_call:
+    inputs:
+      target_sha:
+        description: 'Validated deployment candidate SHA'
+        required: true
+        type: string
+
+      instance_id:
+        description: 'Target EC2 instance ID'
+        required: true
+        type: string
+
+# Preflightに必要な権限だけを許可
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  preflight:
+    name: Production Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      TARGET_SHA: ${{ inputs.target_sha }}
+      EC2_INSTANCE_ID: ${{ inputs.instance_id }}
+
+    steps:
+      # ------------------------------------------
+      # デプロイ対象SHAの検証
+      # ------------------------------------------
+      - name: Validate deployment target SHA
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Validated deployment target SHA is invalid."
+            exit 1
+          fi
+
+          if [[ -z "$EC2_INSTANCE_ID" ]]; then
+            echo "::error::EC2 instance ID is missing."
+            exit 1
+          fi
+
+          if [[ -z "$AWS_REGION" ]]; then
+            echo "::error::AWS region is missing."
+            exit 1
+          fi
+
+          if [[ -z "${AWS_ROLE_ARN:-}" ]]; then
+            echo "::error::AWS IAM Role ARN is missing."
+            exit 1
+          fi
+
+          echo "Deployment target SHA validated."
+          echo "Target EC2: $EC2_INSTANCE_ID"
+
+      # ------------------------------------------
+      # デプロイ対象SHAのスクリプトを取得
+      # ------------------------------------------
+      - name: Checkout deployment candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      # ------------------------------------------
+      # 信頼できるCD用Composite Actionを取得
+      # ------------------------------------------
+      - name: Checkout trusted deployment actions
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-control
+          persist-credentials: false
+          fetch-depth: 1
+
+      # ------------------------------------------
+      # AWS OIDC認証
+      # ------------------------------------------
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify AWS identity
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          aws sts get-caller-identity
+
+      # ------------------------------------------
+      # SSM経由の読み取り専用事前チェック
+      # ------------------------------------------
+      - name: Run production preflight checks
+        uses: ./trusted-control/.github/actions/run-ssm-script
+        with:
+          script-path: scripts/deployment/preflight.sh
+          script-files-json: >-
+            [
+              "scripts/deployment/preflight/common.sh",
+              "scripts/deployment/preflight/validate-environment.sh",
+              "scripts/deployment/preflight/inspect-git.sh",
+              "scripts/deployment/preflight/inspect-compose.sh",
+              "scripts/deployment/preflight/inspect-resources.sh"
+            ]
+          script-args-json: '["${{ inputs.target_sha }}"]'
+          instance-id: ${{ inputs.instance_id }}
+          comment: 'Read-only production preflight for ${{ inputs.target_sha }}'
+          timeout-seconds: '600'
+          poll-interval: '5'
+          max-attempts: '120'
+          display-name: 'Production Preflight'
